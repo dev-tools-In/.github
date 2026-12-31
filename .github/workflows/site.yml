@@ -1,0 +1,82 @@
+# Shared pipeline for the package websites (the *-site repos): check, then deploy to Cloudflare Workers.
+# Callers pin a full commit SHA, so merge changes here with a merge commit, never a squash.
+#
+#   jobs:
+#     site:
+#       uses: dev-tools-In/.github/.github/workflows/site.yml@<commit sha>
+#       secrets:
+#         CLOUDFLARE_API_TOKEN: ${{ github.event_name == 'push' && secrets.CLOUDFLARE_API_TOKEN || '' }}
+#         CLOUDFLARE_ACCOUNT_ID: ${{ github.event_name == 'push' && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
+name: Site
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: Node.js version for every job
+        type: string
+        default: '24'
+      build-first:
+        description: Run "npm run build" before "npm test". Set it when the test script does not write dist/ itself.
+        type: boolean
+        default: false
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        description: Without it the deploy is skipped with a notice.
+        required: false
+      CLOUDFLARE_ACCOUNT_ID:
+        description: Needed only when the token can reach more than one account.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+        if: inputs.build-first
+      - run: npm test
+
+  deploy:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Look for the Cloudflare token
+        id: token
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          echo "present=$HAS_TOKEN" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_TOKEN" != "true" ]; then
+            echo "::notice title=Deploy skipped::This repo has no CLOUDFLARE_API_TOKEN secret. Nothing was deployed. Run 'npm run deploy' by hand."
+            echo "Deploy skipped: no CLOUDFLARE_API_TOKEN secret." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.token.outputs.present == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        if: steps.token.outputs.present == 'true'
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+      - run: npm ci
+        if: steps.token.outputs.present == 'true'
+      - run: npm run deploy
+        if: steps.token.outputs.present == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
